@@ -26,7 +26,11 @@ def _env_f(k, d):
         return float(d)
 
 
-ASK = re.compile(r"(用|发|来|回|讲|整)(个|条|段|一段|一条)?语音|语音(说|讲|回|念|读|聊|发)|说给我听|念给我听|读给我听|讲给我听|用声音|听听你的声音|听你说话")
+ASK = re.compile(
+    r"(用|发|来|回|讲|整|说|录|给)(?:[一二两三几这那]?[个条段句声点些下]|给我|我)?语音"
+    r"|语音(?:说|讲|回|念|读|聊|发|听|回复)"
+    r"|说给我听|念给我听|读给我听|讲给我听|用声音|听听你的声音|听你说话"
+)
 NOT_AUTO = re.compile(r"https?://|www\.|\d{3,}|[0-9]+[.、)）]|^[-•·*]|【|】|口令|@小助手|\n.*\n.*\n|km|公里|米\b|路线|地铁|公交")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF]")
 _SYM = re.compile(r"[#*_`~^|<>\[\]{}\\/=+$%&@]+")
@@ -126,26 +130,48 @@ VOICE_HINT = ("（对方想听你的语音：这条回复会被转成语音发�
 
 
 def synth_pcm(script: str) -> tuple[bytes, str]:
-    """先 MiniMax speech-2.8（套餐内），失败再豆包 seed-tts-2.0。返回 (pcm, 引擎名)。都失败抛最后一个错误。"""
+    """优先 Fish Audio TTS（FISH_AUDIO_API_KEY），其次 MiniMax speech-2.8，最后豆包 seed-tts-2.0。返回 (pcm, 引擎名)。"""
     import logging
-    err = None
+    errs = []
+    try:
+        import tts_fish
+        if tts_fish.available():
+            try:
+                return tts_fish.synth_pcm(script), "fish"
+            except Exception as e:
+                errs.append(f"Fish: {str(e)[:100]}")
+                logging.getLogger("voice").warning("Fish Audio TTS 失败: %s", str(e)[:160])
+    except ImportError:
+        pass
     try:
         import minimax_media
         if minimax_media.configured():
-            return minimax_media.tts_pcm(script), "minimax"
+            try:
+                return minimax_media.tts_pcm(script), "minimax"
+            except Exception as e:
+                errs.append(f"MiniMax: {str(e)[:100]}")
+                logging.getLogger("voice").warning("MiniMax TTS 失败，改用豆包: %s", str(e)[:160])
     except Exception as e:
-        err = e
-        logging.getLogger("voice").warning("MiniMax TTS 失败，改用豆包: %s", str(e)[:160])
+        errs.append(f"MiniMax: {str(e)[:100]}")
     import tts_doubao
     try:
         return tts_doubao.synth_pcm(script), "doubao"
     except Exception as e:
-        raise e if err is None else RuntimeError(f"MiniMax: {str(err)[:100]} / 豆包: {str(e)[:100]}") from None
+        errs.append(f"豆包: {str(e)[:100]}")
+        if len(errs) == 1:
+            raise
+        raise RuntimeError(" / ".join(errs)) from None
 
 
 def tts_available() -> bool:
     import minimax_media, tts_doubao
-    return minimax_media.configured() or tts_doubao.available()
+    fish_ok = False
+    try:
+        import tts_fish
+        fish_ok = tts_fish.available()
+    except ImportError:
+        pass
+    return fish_ok or minimax_media.configured() or tts_doubao.available()
 
 
 def make_voice_sender(tmp_dir: Path):
