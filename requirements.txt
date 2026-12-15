@@ -5,3 +5,4 @@ pypinyin>=0.50
 silk-python>=0.2.8
 lunardate>=0.2
 chinesecalendar>=1.9
+playwright>=1.48

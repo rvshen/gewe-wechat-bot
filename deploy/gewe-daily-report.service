@@ -1,0 +1,15 @@
+[Unit]
+Description=GeWe WeChat Bot Daily Group Report (Yesterday Summary)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/gewe-wechat-bot
+EnvironmentFile=/opt/gewe-wechat-bot/bot.env
+ExecStart=/opt/gewe-wechat-bot/.venv/bin/python /opt/gewe-wechat-bot/jobs/daily_report.py --yesterday
+StandardOutput=append:/opt/gewe-wechat-bot/data/daily_report.log
+StandardError=append:/opt/gewe-wechat-bot/data/daily_report.log
+TimeoutStartSec=240

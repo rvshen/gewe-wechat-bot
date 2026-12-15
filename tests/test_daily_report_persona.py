@@ -25,10 +25,19 @@ def raw(sender, text, at=False, room=ROOM, mt=1, dt=0):
         "Content": {"string": f"{sender}:\n{text}"}, "CreateTime": BASE_TS + dt, "MsgSource": src}}
 
 
-AI_JSON = {"summary": "今天大家在聊周末去哪爬山，气氛轻松。",
-           "topics": [{"topic": "周末爬山", "contributors": ["群友小A", "阿离"], "detail": "群友小A提议去香山，阿离担心人多，最后定了凤凰岭。"}],
-           "titles": [{"name": "群友小A", "title": "龙王", "reason": "发言最多"}],
-           "quotes": [{"content": "爬山不累，累的是排队", "sender": "阿离", "reason": "精辟"}]}
+AI_JSON = {
+    "summary": "今日群内围绕周末出行路线热议，共 3 位核心成员参与决策。",
+    "opp_lead": "围绕周末轻户外需求，提炼 2 个可落地服务方向。",
+    "speakers": [
+        {"name": "群友小A", "role": "发起担当 / 路线提案官", "highlights": ["主动发起周末爬山话题并提出香山备选。", "快速响应大家反馈并敲定最终行程。"]},
+        {"name": "阿离", "role": "金句输出官 / 避坑参谋", "highlights": ["一针见血提醒香山人流拥挤问题。", "贡献当日金句「爬山不累，累的是排队」。"]},
+        {"name": "示例公众号", "role": "群主定调官", "highlights": ["提出凤凰岭作为人少景美替代方案。", "高效收敛群内讨论达成一致。"]},
+    ],
+    "opportunities": [
+        {"emoji": "⛰️", "title": "周末小众轻徒步拼团服务", "desc": "避开热门拥挤景区，主打周边小众路线领队与摄影跟拍，按单次活动收费快速验证复购。"},
+        {"emoji": "🎒", "title": "新手轻量户外装备租赁包", "desc": "面向偶尔爬山的城市白领提供登山杖、护膝与补给打包日租，低客单高周转切入社群。"},
+    ],
+}
 
 
 class MockLLM:
@@ -73,11 +82,16 @@ def test_daily_report():
     assert t and t["feature"] == "daily_report", t
     reply = r.outbox[-1]
     assert reply.image_path and Path(reply.image_path).stat().st_size > 10000, reply.image_path
-    assert "周末爬山" in reply.content and "龙王" in reply.content and "爬山不累" in reply.content
+    assert "发起担当" in reply.content and "周末小众轻徒步" in reply.content
     p = [c for c in llm.calls if "群聊日报" in c["user"]][0]
     assert "[" in p["user"] and "群友小A: 周末去爬山吧" in p["user"] and "wxid_" not in p["user"].split("## 聊天记录")[1]
     print("日报文字版：\n" + reply.content)
     print("日报图：", reply.image_path)
+
+    # 双页输出校验（01发言榜与画像 + 02可执行商机）
+    pages_replies = r.reporter.make_replies(ROOM, time.strftime('%Y-%m-%d'))
+    assert len(pages_replies) == 2, len(pages_replies)
+    assert all(rep.image_path and Path(rep.image_path).stat().st_size > 10000 for rep in pages_replies)
 
     # 解析容错 + AI 失败降级
     assert parse_json('好的：{"summary":"x","topics":[]} 以上')["summary"] == "x"
@@ -89,7 +103,7 @@ def test_daily_report():
     rpt = r2.reporter.build(ROOM, r.stats.texts(ROOM, time.strftime('%Y-%m-%d')) and time.strftime('%Y-%m-%d'))
     assert rpt.get("ai_error") and "活跃榜" in report_text(rpt)
 
-    # 异步模式：先回「正在整理」，后台 deliver
+    # 异步模式：先回「正在整理」，后台依次 deliver 两张图
     got = []
     r3 = make(Path(tempfile.mkdtemp()), MockLLM(), settings=st)
     feat = next(f for f in r3.features if f.name == "daily_report")
@@ -98,10 +112,10 @@ def test_daily_report():
         r3.dispatch(normalize(raw(s, t, dt=i)))
     t = last(r3.dispatch(normalize(raw(USER, "@小助手 日报", at=True))))
     assert "正在整理" in t["reply"]
-    for _ in range(100):
-        if got: break
+    for _ in range(150):
+        if len(got) >= 2: break
         time.sleep(0.1)
-    assert got and got[0].image_path and got[0].to_wxid == ROOM
+    assert len(got) == 2 and all(x.image_path and x.to_wxid == ROOM for x in got), got
     print("日报 ✅")
 
 

@@ -273,7 +273,11 @@ def build_router(fetch_list=None, fetch_info=None, sender=None, send_enabled: bo
     router.register(GomokuStartFeature(games, cache.name, base / "gomoku.json" if (db_path or followup_path is not None) else None,
                                        owners=lambda: router.mute.owners(), quiet=lambda room: router.mute.is_muted(room)))   # 双人五子棋（存档 data/gomoku.json）
     router.economy, router.games = eco, games
-    router.reporter = DailyReporter(stats, llm, cache.room_name, out_dir=DATA_DIR / "reports", render_image=report_image)
+    bot_profile_fn = (lambda: g.call("/gewe/v2/api/personal/getProfile") or {}) if real_gewe else None
+    router.reporter = DailyReporter(
+        stats, llm, cache.room_name, out_dir=DATA_DIR / "reports", render_image=report_image,
+        fetch_members=fetch_list, bot_profile_fn=bot_profile_fn,
+    )
     router.register(DailyReportFeature(router.reporter, allow=llm_allow, deliver=router.deliver, async_mode=report_async))
     from features.amap import AmapTools
     from features import capabilities as caps

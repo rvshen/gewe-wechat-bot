@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""定时日报入口（给 routine / cron 调用）。
+"""定时日报入口（给 systemd timer / cron 调用）。
 
   cd /opt/gewe-wechat-bot && .venv/bin/python jobs/daily_report.py                    # 今天，所有「已开启日报 且 在真发白名单」的群
-  .venv/bin/python jobs/daily_report.py --room 20000000002@chatroom --date 2026-10-20  # 指定群/日期
-  .venv/bin/python jobs/daily_report.py --yesterday                                   # 过了零点跑昨天
+  .venv/bin/python jobs/daily_report.py --room 56483426372@chatroom --date 2026-12-15 # 指定群/日期
+  .venv/bin/python jobs/daily_report.py --yesterday                                   # 每天早 10 点跑昨天全天
   .venv/bin/python jobs/daily_report.py --dry-run                                     # 只生成不发（图存 data/reports/）
 
 发送仍走 router：需要环境里 BOT_SEND_ENABLED=1 且群在 BOT_SEND_ALLOW 内才真发，否则只进 outbox（dry-run）。
@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -28,8 +29,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--room", action="append", help="群 id，可多次；缺省=开启日报且在白名单的群")
     ap.add_argument("--date", help="YYYY-MM-DD，缺省今天（Asia/Shanghai）")
-    ap.add_argument("--yesterday", action="store_true")
+    ap.add_argument("--yesterday", action="store_true", help="总结昨天全天（适合早间定时任务）")
     ap.add_argument("--dry-run", action="store_true", help="强制不发送")
+    ap.add_argument("--include-quiet", action="store_true", help="消息很少时也发提示（默认安静日静默跳过）")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -45,10 +47,25 @@ def main(argv=None) -> int:
         if not router.settings.enabled(room, "daily_report"):
             result.append({"room": room, "skipped": "日报开关关闭"}); continue
         try:
-            reply = router.reporter.make_reply(room, day)
-            sent = router.deliver(reply)
-            result.append({"room": room, "day": day, "sent": sent, "image": reply.image_path,
-                           "chars": len(reply.content)})
+            replies = router.reporter.make_replies(room, day, skip_quiet=not a.include_quiet)
+            if not replies:
+                result.append({"room": room, "day": day, "skipped": "有效文本消息不足，静默跳过"})
+                continue
+            sent_list, images = [], []
+            for idx, reply in enumerate(replies):
+                if idx > 0:
+                    time.sleep(2.0)              # 两张图间隔 2 秒，确保微信按 01/02 -> 02/02 顺序展示
+                sent_list.append(bool(router.deliver(reply)))
+                if reply.image_path:
+                    images.append(reply.image_path)
+            result.append({
+                "room": room,
+                "day": day,
+                "pages": len(replies),
+                "sent": all(sent_list) if send else False,
+                "sent_pages": sent_list,
+                "images": images,
+            })
         except Exception as e:
             failed = True
             result.append({"room": room, "error": str(e)[:200]})
