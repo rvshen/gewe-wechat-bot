@@ -51,6 +51,7 @@ PROMPT = """请分析微信群「{room}」{day} 的真实聊天记录，生成�
    - title：商机标题（8~16 字，直奔主题）。
    - desc：商机说明（48~64 字，必须紧凑到 2 行内讲清：群内实测依据 + 切入场景/产品形态 + 变现/交付落脚点）。
    - **合规红线**：坚决过滤灰产、刷单、伪造学籍/身份资料、破解/绕过风控、违规薅羊毛、违法荐股等灰色玩法；若当日实在无足够正经商机，可适当减少条数（至少保留 1 条或返回 []），绝不凑数。
+5. JSON 格式铁律：所有字符串值内部严禁出现英文双引号 `"` 或未转义换行符，如需引用请一律使用中文直角引号「」；不要输出尾逗号。
 
 ## 活跃群友名单（按发言数降序；count=消息条数，avg_len=平均字数，night=0-6点条数，image=图片数，emoji=表情数）
 {users}
@@ -80,12 +81,27 @@ def format_messages(texts: list[dict], limit: int = MAX_CHARS) -> str:
     return "\n".join(reversed(out))
 
 
+def _loads_tolerant(raw_json: str) -> dict:
+    try:
+        return json.loads(raw_json)
+    except json.JSONDecodeError:
+        # 容错 1：去掉尾逗号 & 字符串里的裸控制字符
+        cleaned = re.sub(r",\s*([}\]])", r"\1", raw_json)
+        cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", cleaned)
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            # 容错 2：去掉中文语境中常见的未转义内嵌直双引号（非 JSON 键/值边界）
+            repaired = re.sub(r'(?<=[^\s{\[:,])"(?=[^\s}\]:,])', "」", cleaned)
+            return json.loads(repaired)
+
+
 def parse_json(text: str) -> dict:
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S)
     i, j = t.find("{"), t.rfind("}")
     if i == -1 or j == -1:
         raise ValueError("模型输出里没有 JSON")
-    d = json.loads(t[i:j + 1])
+    d = _loads_tolerant(t[i:j + 1])
 
     speakers = []
     for x in (d.get("speakers") or []):
@@ -341,12 +357,21 @@ class DailyReporter:
             max_speakers=self.limits["max_speakers"],
             max_opportunities=self.limits["max_opportunities"],
         )
-        try:
-            raw = self.llm.chat(prompt, system=SYSTEM, max_completion_tokens=4096)
-            rpt.update(parse_json(raw))
-        except Exception as e:
-            log.warning("日报 AI 生成失败 room=%s day=%s: %s", room_id, day, e)
-            rpt["ai_error"] = str(e)[:200]
+        last_err = None
+        for attempt in range(2):
+            try:
+                req_prompt = prompt if attempt == 0 else (
+                    prompt + "\n\n【重要重试提醒】上次输出 JSON 解析失败，本次务必输出严格合法的 JSON，字符串内禁止出现任何英文双引号。"
+                )
+                raw = self.llm.chat(req_prompt, system=SYSTEM, max_completion_tokens=6144)
+                rpt.update(parse_json(raw))
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                log.warning("日报 AI 生成失败（第 %d 次）room=%s day=%s: %s", attempt + 1, room_id, day, e)
+        if last_err is not None:
+            rpt["ai_error"] = str(last_err)[:200]
 
         rpt["speakers_resolved"] = _resolve_speakers(rpt, self.limits["max_speakers"])
         return rpt
