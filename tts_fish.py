@@ -2,7 +2,7 @@
 
 Key 只从环境变量 FISH_AUDIO_API_KEY 读取，绝不打印、不落盘、不进日志/异常。
 模型默认 s3-pro-free（官方免费开发者档；可通过 FISH_AUDIO_MODEL 覆盖，如 s2.1-pro-free / s3-pro）。
-音色可通过 FISH_AUDIO_VOICE_ID 指定 reference_id；默认锁定 AD学姐（7f92f8afb8ec43bf81429cc1c9199cb1），避免不传 reference_id 时随机抽音色。
+音色可通过 FISH_AUDIO_VOICE_ID 指定 reference_id；默认锁定「骚气御姐音」（f44181a3d6d444beae284ad585a1af37），避免不传 reference_id 时随机抽音色。
 用量追加到 data/tts_usage.jsonl；遇到 401/402 计费或鉴权类错误当天熔断，由上层回退文字。
 """
 from __future__ import annotations
@@ -18,9 +18,10 @@ import requests
 
 ENDPOINT = os.environ.get("FISH_AUDIO_ENDPOINT", "https://api.fish.audio/v1/tts")
 DEFAULT_MODEL = "s3-pro-free"
-DEFAULT_VOICE_ID = "7f92f8afb8ec43bf81429cc1c9199cb1"  # AD学姐
-DEFAULT_TEMPERATURE = 0.4
-DEFAULT_TOP_P = 0.6
+DEFAULT_VOICE_ID = "f44181a3d6d444beae284ad585a1af37"  # 骚气御姐音
+DEFAULT_SPEED = 0.95
+DEFAULT_TEMPERATURE = 0.45
+DEFAULT_TOP_P = 0.65
 DEFAULT_CHUNK_LENGTH = 200
 SAMPLE_RATE = 24000
 USAGE_LOG = os.environ.get(
@@ -54,10 +55,10 @@ def _voice_id() -> str:
 
 def _speed() -> float:
     try:
-        v = float(os.environ.get("FISH_AUDIO_SPEED", "1.0"))
+        v = float(os.environ.get("FISH_AUDIO_SPEED", str(DEFAULT_SPEED)))
         return min(max(v, 0.5), 2.0)
     except ValueError:
-        return 1.0
+        return DEFAULT_SPEED
 
 
 def _temperature() -> float:
