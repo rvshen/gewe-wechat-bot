@@ -26,13 +26,14 @@ def raw(sender, text, at=False, room=ROOM, mt=1, dt=0):
 
 
 AI_JSON = {
-    "summary": "今日群内围绕周末出行路线热议，共 3 位核心成员参与决策。",
-    "opp_lead": "围绕周末轻户外需求，提炼 2 个可落地服务方向。",
-    "speakers": [
-        {"name": "群友小A", "role": "发起担当 / 路线提案官", "highlights": ["主动发起周末爬山话题并提出香山备选。", "快速响应大家反馈并敲定最终行程。"]},
-        {"name": "阿离", "role": "金句输出官 / 避坑参谋", "highlights": ["一针见血提醒香山人流拥挤问题。", "贡献当日金句「爬山不累，累的是排队」。"]},
-        {"name": "示例公众号", "role": "群主定调官", "highlights": ["提出凤凰岭作为人少景美替代方案。", "高效收敛群内讨论达成一致。"]},
+    "summary": "今日群内围绕周末出行路线热议，最后敲定人少景美的凤凰岭。",
+    "topics": [{"topic": "周末爬山路线", "contributors": ["群友小A", "阿离", "示例公众号"], "detail": "群友小A提议去香山，阿离担心人多拥挤，示例公众号提出凤凰岭后大家拍板。"}],
+    "titles": [
+        {"name": "群友小A", "emoji": "👑", "title": "龙王", "reason": "发言最多且主动发起周末活动提案。"},
+        {"name": "阿离", "emoji": "🎯", "title": "避坑参谋", "reason": "一针见血点出香山排队痛点并贡献金句。"},
     ],
+    "quotes": [{"content": "爬山不累，累的是排队。", "sender": "阿离", "reason": "精准吐槽景区拥挤"}],
+    "opp_lead": "围绕周末轻户外需求，提炼 2 个可落地服务方向。",
     "opportunities": [
         {"emoji": "⛰️", "title": "周末小众轻徒步拼团服务", "desc": "避开热门拥挤景区，主打周边小众路线领队与摄影跟拍，按单次活动收费快速验证复购。"},
         {"emoji": "🎒", "title": "新手轻量户外装备租赁包", "desc": "面向偶尔爬山的城市白领提供登山杖、护膝与补给打包日租，低客单高周转切入社群。"},
@@ -82,7 +83,7 @@ def test_daily_report():
     assert t and t["feature"] == "daily_report", t
     reply = r.outbox[-1]
     assert reply.image_path and Path(reply.image_path).stat().st_size > 10000, reply.image_path
-    assert "发起担当" in reply.content and "周末小众轻徒步" in reply.content
+    assert "周末爬山路线" in reply.content and "龙王" in reply.content and "周末小众轻徒步" in reply.content
     p = [c for c in llm.calls if "群聊日报" in c["user"]][0]
     assert "[" in p["user"] and "群友小A: 周末去爬山吧" in p["user"] and "wxid_" not in p["user"].split("## 聊天记录")[1]
     print("日报文字版：\n" + reply.content)

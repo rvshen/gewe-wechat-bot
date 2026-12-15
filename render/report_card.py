@@ -1,10 +1,8 @@
-"""双页编辑风群聊日报渲染器（HTML/CSS → Playwright Headless Chromium → 2x Retina PNG）。
+"""双页极简编辑风群聊日报渲染器（HTML/CSS → Playwright Headless Chromium → 2x Retina PNG）。
 
 输出两张长图：
-  - <prefix>-01-speakers.png       （01 / 02 发言榜 & 群友画像，含真实微信头像、排名角标、彩色角色标签、发言数与占比）
-  - <prefix>-02-opportunities.png  （02 / 02 可执行商机，浅灰圆角卡片 + 彩色 Emoji + 合规提示）
-
-若运行环境无 Playwright，自动降级到 Pillow 简洁出图（或由上层降级为文字）。
+  - <prefix>-01-digest.png         （01 / 02 今日群聊精华：KPI 三栏卡 / 今日概览 / 热门话题叠排头像 / 活跃榜 Top 8 / 时段分布 4 栏卡 / 群友称号 / 今日金句）
+  - <prefix>-02-opportunities.png  （02 / 02 可执行商机：3~5 张浅灰圆角商机卡片 + 合规提示）
 """
 from __future__ import annotations
 
@@ -12,45 +10,47 @@ import base64
 import html
 import logging
 import os
+import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger("render.report_card")
 
 VIEWPORT_W = 750
 DEVICE_SCALE = 2
+WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+SLOT_RANGES = [("凌晨", "00–06"), ("上午", "06–12"), ("下午", "12–18"), ("晚上", "18–24")]
 
-# 马卡龙粉彩角色标签调色板（柔底深字）
-PILLS = [
-    ("#DCFCE7", "#047857"),  # 薄荷绿
-    ("#FFEDD5", "#B45309"),  # 暖杏橙
-    ("#DBEAFE", "#1D4ED8"),  # 浅天蓝
-    ("#EDE9FE", "#6D28D9"),  # 淡薰衣草紫
-    ("#FCE7F3", "#BE185D"),  # 柔粉红
-    ("#CCFBF1", "#0F766E"),  # 浅青绿
+# 群友称号马卡龙荣誉胶囊调色板（柔底深字）
+HONOR_PILLS = [
+    ("#FEF3C7", "#B45309", "👑"),  # 暖金
+    ("#DBEAFE", "#1D4ED8", "🛠️"),  # 天蓝
+    ("#EDE9FE", "#6D28D9", "⚡"),  # 淡紫
+    ("#DCFCE7", "#047857", "🎯"),  # 薄荷
+    ("#FCE7F3", "#BE185D", "🤖"),  # 柔粉
+    ("#CCFBF1", "#0F766E", "🔥"),  # 青绿
 ]
 
-BASE_CSS = """
+CSS = """
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body {
   width: 750px;
   background: #FFFFFF;
-  color: #1A1A1A;
+  color: #18181B;
   font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
-  position: relative;
-  overflow: hidden;
 }
 .page {
-  position: relative;
   padding: 36px 42px 32px 42px;
   background: #FFFFFF;
 }
+/* Header */
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 22px;
+  padding-bottom: 20px;
   border-bottom: 1px solid #EAEAEA;
 }
 .brand {
@@ -60,8 +60,8 @@ body {
   min-width: 0;
 }
 .brand-avatar {
-  width: 54px;
-  height: 54px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   object-fit: cover;
   border: 2px solid #F3F4F6;
@@ -69,83 +69,79 @@ body {
   flex-shrink: 0;
 }
 .brand-title {
-  font-size: 21px;
+  font-size: 20px;
   font-weight: 800;
   color: #111111;
-  letter-spacing: -0.01em;
   line-height: 1.25;
 }
 .brand-sub {
-  font-size: 13px;
-  color: #777777;
+  font-size: 12.5px;
+  color: #71717A;
   margin-top: 3px;
   font-weight: 500;
 }
-.header-badge {
-  text-align: right;
-  background: #F8F9FA;
-  border: 1px solid #ECEEF0;
-  border-radius: 12px;
-  padding: 9px 14px;
+.date-pill {
+  background: #F4F4F5;
+  border: 1px solid #E4E4E7;
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #27272A;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   flex-shrink: 0;
 }
-.header-badge-main {
-  font-size: 15px;
-  font-weight: 800;
-  color: #111111;
-  font-variant-numeric: tabular-nums;
-}
-.header-badge-sub {
-  font-size: 11.5px;
-  color: #777777;
-  margin-top: 2px;
-}
+/* Hero */
 .hero {
-  padding: 26px 0 22px 0;
+  padding: 24px 0 18px 0;
 }
 .meta-line {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #6B7280;
+  font-size: 12px;
+  font-weight: 700;
+  color: #4F6BFF;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 .hero-title {
-  font-size: 38px;
+  font-size: 36px;
   font-weight: 900;
   color: #111111;
   letter-spacing: -0.02em;
   line-height: 1.18;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .hero-lead {
-  font-size: 16px;
-  color: #555555;
+  font-size: 15.8px;
+  color: #52525B;
   line-height: 1.6;
 }
-.stats-strip {
+/* KPI 3 cards */
+.kpi-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 12px;
-  margin-top: 18px;
-  padding-bottom: 4px;
+  margin-top: 2px;
 }
-.stat-box {
-  background: #F7F7F8;
-  border: 1px solid #EFEFF1;
+.kpi-card {
+  background: #F7F8FA;
+  border: 1px solid #ECEEF2;
   border-radius: 14px;
-  padding: 13px 16px;
+  padding: 14px 16px;
 }
-.stat-label {
+.kpi-card.accent {
+  background: linear-gradient(135deg, #EEF2FF 0%, #F5F7FF 100%);
+  border-color: #DDE5FF;
+}
+.kpi-label {
   font-size: 12px;
-  color: #777777;
-  font-weight: 500;
+  color: #71717A;
+  font-weight: 600;
 }
-.stat-val {
-  font-size: 22px;
-  font-weight: 800;
+.kpi-val {
+  font-size: 26px;
+  font-weight: 900;
   color: #111111;
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
@@ -153,128 +149,379 @@ body {
   align-items: baseline;
   gap: 5px;
 }
-.stat-unit {
+.kpi-card.accent .kpi-val {
+  color: #2945E5;
+}
+.kpi-unit {
   font-size: 12.5px;
-  font-weight: 500;
-  color: #666666;
+  font-weight: 600;
+  color: #71717A;
 }
-/* Page 1: Speaker List */
-.speaker-item {
+/* Section Header */
+.sec {
+  margin-top: 25px;
+}
+.sec-head {
   display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  padding: 18px 0;
-  border-top: 1px solid #EAEAEA;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 13px;
 }
-.avatar-wrap {
-  position: relative;
-  width: 54px;
-  height: 54px;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-.avatar-img {
-  width: 54px;
-  height: 54px;
-  border-radius: 50%;
-  object-fit: cover;
-  border: 1.5px solid #EFEFEF;
-  background: #F3F4F6;
-}
-.rank-dot {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 800;
+.sec-title {
   display: flex;
   align-items: center;
-  justify-content: center;
-  border: 2px solid #FFFFFF;
-  font-variant-numeric: tabular-nums;
+  gap: 9px;
+  font-size: 19px;
+  font-weight: 800;
+  color: #111111;
 }
-.rank-top {
-  background: #111111;
-  color: #FFFFFF;
+.sec-bar {
+  width: 4px;
+  height: 18px;
+  border-radius: 999px;
+  background: #2945E5;
+  display: inline-block;
 }
-.rank-norm {
-  background: #E5E7EB;
-  color: #374151;
+.sec-sub {
+  font-size: 12px;
+  color: #8A8F98;
+  font-weight: 500;
 }
-.speaker-body {
-  flex: 1;
-  min-width: 0;
+/* Overview Callout */
+.overview-box {
+  background: #F8F9FB;
+  border-left: 3.5px solid #18181B;
+  border-radius: 0 14px 14px 0;
+  padding: 16px 20px;
+  font-size: 15px;
+  line-height: 1.68;
+  color: #27272A;
+  text-wrap: pretty;
 }
-.speaker-head {
+/* Topics */
+.topic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.topic-card {
+  background: #F7F7F9;
+  border: 1px solid #EFEFF2;
+  border-radius: 16px;
+  padding: 16px 20px;
+}
+.topic-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 8px;
 }
-.speaker-id {
+.topic-left {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
 }
-.speaker-name {
-  font-size: 17px;
+.topic-num {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background: #18181B;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  flex-shrink: 0;
+}
+.topic-name {
+  font-size: 16.5px;
   font-weight: 800;
   color: #111111;
-  line-height: 1.3;
 }
-.role-pill {
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 3px 10px;
-  border-radius: 999px;
-  line-height: 1.35;
-  white-space: nowrap;
-}
-.count-badge {
+.topic-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
+}
+.mini-avatars {
+  display: flex;
+  align-items: center;
+}
+.mini-av {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid #FFFFFF;
+  margin-left: -6px;
+  background: #E5E7EB;
+}
+.mini-av:first-child { margin-left: 0; }
+.who-names {
+  font-size: 11.5px;
+  color: #71717A;
+  max-width: 230px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topic-detail {
+  font-size: 14.2px;
+  color: #3F3F46;
+  line-height: 1.62;
+  text-wrap: pretty;
+}
+/* Active Leaderboard */
+.board-card {
+  background: #FAFAFB;
+  border: 1px solid #EFEFF2;
+  border-radius: 16px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.bar-row {
+  display: grid;
+  grid-template-columns: 22px 28px 186px 1fr 78px;
+  align-items: center;
+  gap: 10px;
+}
+.rank-num {
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: #A1A1AA;
+}
+.rank-num.r1 { color: #D97706; }
+.rank-num.r2 { color: #2945E5; }
+.rank-num.r3 { color: #4F6BFF; }
+.row-av {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid #E4E4E7;
+  background: #E5E7EB;
+}
+.row-name {
+  font-size: 13.8px;
+  font-weight: 700;
+  color: #18181B;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.track {
+  height: 10px;
+  background: #ECEEF3;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #93A8FF;
+}
+.fill.f1 { background: linear-gradient(90deg, #1E3A8A 0%, #3B5BFF 100%); }
+.fill.f2 { background: linear-gradient(90deg, #3B5BFF 0%, #6382FF 100%); }
+.fill.f3 { background: #6E8BFF; }
+.row-val {
+  text-align: right;
   font-size: 13px;
   font-weight: 800;
-  color: #111111;
-  background: #F4F4F5;
-  border-radius: 8px;
-  padding: 4px 10px;
+  color: #18181B;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.count-pct {
+.row-pct {
+  font-size: 11px;
+  font-weight: 500;
+  color: #8A8F98;
+  margin-left: 3px;
+}
+/* Time Slots 4-col grid */
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.slot-card {
+  background: #F7F7F9;
+  border: 1px solid #EFEFF2;
+  border-radius: 14px;
+  padding: 13px 14px;
+}
+.slot-card.peak {
+  background: #EEF2FF;
+  border-color: #C7D4FF;
+}
+.slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.slot-name {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #18181B;
+}
+.peak-tag {
+  font-size: 10px;
+  font-weight: 800;
+  background: #2945E5;
+  color: #FFFFFF;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+.slot-range {
+  font-size: 11px;
+  color: #8A8F98;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.slot-num {
+  font-size: 22px;
+  font-weight: 900;
+  color: #111111;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.slot-card.peak .slot-num { color: #2945E5; }
+.slot-card.zero .slot-num { color: #A1A1AA; }
+.slot-unit {
   font-size: 11.5px;
   font-weight: 500;
-  color: #777777;
-  margin-left: 4px;
+  color: #71717A;
+  margin-left: 3px;
 }
-.bullet-list {
-  list-style: none;
+.slot-bar {
+  margin-top: 8px;
+  height: 5px;
+  background: #E4E6EC;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.slot-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #6E8BFF;
+}
+.slot-card.peak .slot-fill { background: #2945E5; }
+/* Titles / Honor Badges */
+.title-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 10px;
 }
-.bullet-list li {
-  position: relative;
-  padding-left: 14px;
-  font-size: 14.5px;
-  color: #2B2B2B;
-  line-height: 1.56;
-  text-wrap: pretty;
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #FAFAFB;
+  border: 1px solid #EFEFF2;
+  border-radius: 14px;
+  padding: 13px 16px;
 }
-.bullet-list li::before {
-  content: "•";
-  position: absolute;
-  left: 0;
-  top: 0;
+.title-av {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid #EAEAEA;
+  background: #E5E7EB;
+  flex-shrink: 0;
+}
+.title-body {
+  flex: 1;
+  min-width: 0;
+}
+.title-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.title-user {
+  font-size: 15.5px;
+  font-weight: 800;
   color: #111111;
+}
+.honor-pill {
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI", "Noto Color Emoji", "Segoe UI Emoji", sans-serif;
+}
+.title-reason {
+  font-size: 13.8px;
+  color: #52525B;
+  line-height: 1.52;
+}
+/* Quotes */
+.quote-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.quote-card {
+  position: relative;
+  background: #FAF9F6;
+  border: 1px solid #EFECE4;
+  border-radius: 15px;
+  padding: 16px 20px 14px 22px;
+}
+.quote-mark {
+  position: absolute;
+  left: 14px;
+  top: 4px;
+  font-size: 38px;
+  line-height: 1;
+  font-family: Georgia, serif;
+  color: #E2D9C8;
   font-weight: 900;
+  user-select: none;
+}
+.quote-text {
+  position: relative;
+  z-index: 1;
+  font-size: 16px;
+  font-weight: 800;
+  color: #18181B;
+  line-height: 1.48;
+  padding-left: 14px;
+}
+.quote-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+  padding-left: 14px;
+}
+.quote-av {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid #E4E4E7;
+  background: #E5E7EB;
+}
+.quote-author {
+  font-size: 12.8px;
+  font-weight: 700;
+  color: #27272A;
+}
+.quote-sep {
+  color: #D4D4D8;
+  font-size: 12px;
+}
+.quote-note {
+  font-size: 12.8px;
+  color: #71717A;
 }
 /* Page 2: Opportunity Cards */
 .opp-list {
@@ -322,8 +569,8 @@ body {
 }
 /* Footer */
 .footer {
-  margin-top: 20px;
-  padding-top: 18px;
+  margin-top: 24px;
+  padding-top: 16px;
   border-top: 1px solid #EAEAEA;
   display: flex;
   align-items: center;
@@ -332,30 +579,30 @@ body {
 .footer-left {
   display: flex;
   align-items: center;
-  gap: 9px;
-  font-size: 13.5px;
+  gap: 8px;
+  font-size: 13px;
   font-weight: 700;
-  color: #374151;
+  color: #3F3F46;
 }
-.icon-i {
-  width: 20px;
-  height: 20px;
+.icon-dot {
+  width: 19px;
+  height: 19px;
   border-radius: 50%;
-  background: #111111;
+  background: #18181B;
   color: #FFFFFF;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 900;
-  font-style: italic;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-family: Georgia, serif;
+  font-style: italic;
 }
 .icon-sq {
   width: 20px;
   height: 20px;
   border-radius: 5px;
-  background: #111111;
+  background: #18181B;
   color: #FFFFFF;
   font-size: 11px;
   font-weight: 900;
@@ -365,7 +612,7 @@ body {
   font-family: "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
 }
 .footer-right {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: #6B7280;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -384,8 +631,6 @@ def _avatar_data_uri(urls: list[str], key: str, fallback_text: str, cache_dir: P
     safe_key = "".join(c if c.isalnum() or c in "_-" else "_" for c in (key or "x"))[:48]
     cache_file = cache_dir / f"{safe_key}.img"
     raw = None
-    # 缓存 24 小时
-    import time
     if cache_file.exists() and cache_file.stat().st_size > 200 and (time.time() - cache_file.stat().st_mtime) < 86400:
         raw = cache_file.read_bytes()
     else:
@@ -429,42 +674,60 @@ def _short_room_label(room_name: str) -> str:
     return n[:8]
 
 
-def _build_header(rpt: dict, bot_uri: str) -> str:
-    st = rpt.get("stats") or {}
-    total = int(st.get("total") or 0)
-    speakers = int(st.get("speakers") or 0)
-    peak_h = st.get("peak_hour")
-    hours = st.get("hours") or {}
-    peak_cnt = hours.get(peak_h, hours.get(str(peak_h), 0)) if peak_h is not None else 0
-    peak_str = f"峰值 {int(peak_h):02d}:00（{peak_cnt} 条）" if peak_h is not None else "全天分布"
+def _date_with_weekday(day: str) -> str:
+    try:
+        dt = datetime.strptime(day, "%Y-%m-%d")
+        return f"{day} · {WEEKDAYS[dt.weekday()]}"
+    except Exception:
+        return day
+
+
+def _format_who_names(who: list[str]) -> str:
+    if not who:
+        return ""
+    joined = "、".join(who)
+    if len(joined) <= 22:
+        return joined
+    if len(who) >= 3:
+        first_two = "、".join(w.split(" ")[0][:10] for w in who[:2])
+        return f"{first_two} 等 {len(who)} 人"
+    return "、".join(w.split(" ")[0][:12] for w in who)
+
+
+def _peak_slot_label(slots: dict) -> str:
+    if not slots:
+        return "当日峰值"
+    best = max(slots.items(), key=lambda kv: kv[1])
+    return f"{best[0]}峰值" if best[1] > 0 else "全天分布"
+
+
+def _build_header(rpt: dict, bot_uri: str, subtitle: str) -> str:
     room_name = rpt.get("room_name") or "本群"
     bot_name = (rpt.get("bot_profile") or {}).get("nickName") or "黛西"
+    date_label = _date_with_weekday(rpt.get("day") or "")
     return f"""
     <div class="header">
       <div class="brand">
         <img class="brand-avatar" src="{bot_uri}" alt="{html.escape(bot_name)}" />
         <div>
           <div class="brand-title">{html.escape(room_name)}</div>
-          <div class="brand-sub">{html.escape(bot_name)}整理 · 每日群聊精华日报</div>
+          <div class="brand-sub">{html.escape(bot_name)}整理 · {html.escape(subtitle)}</div>
         </div>
       </div>
-      <div class="header-badge">
-        <div class="header-badge-main">{total} 条 · {speakers} 人</div>
-        <div class="header-badge-sub">{html.escape(peak_str)}</div>
-      </div>
+      <div class="date-pill">{html.escape(date_label)}</div>
     </div>
     """
 
 
 def build_html_pages(rpt: dict, cache_dir: Path) -> list[tuple[str, str]]:
-    """返回 [(suffix, html_str), ...]：固定产出第 1 页；有商机时产出第 2 页。"""
+    """返回 [(suffix, html_str), ...]：01-digest（今日群聊精华）+ 02-opportunities（可执行商机）。"""
     st = rpt.get("stats") or {}
     total = int(st.get("total") or 0)
     speakers_cnt = int(st.get("speakers") or 0)
     peak_h = st.get("peak_hour")
-    hours = st.get("hours") or {}
-    peak_cnt = hours.get(peak_h, hours.get(str(peak_h), 0)) if peak_h is not None else 0
+    slots_map = st.get("slots") or {}
     day = rpt.get("day") or ""
+
     bot = rpt.get("bot_profile") or {}
     bot_name = bot.get("nickName") or "黛西"
     bot_uri = _avatar_data_uri(
@@ -472,80 +735,224 @@ def build_html_pages(rpt: dict, cache_dir: Path) -> list[tuple[str, str]]:
         "bot_profile", bot_name, cache_dir,
     )
     short_label = _short_room_label(rpt.get("room_name") or "")
-    header_html = _build_header(rpt, bot_uri)
+    name_to_meta = rpt.get("name_to_meta") or {}
 
-    resolved = rpt.get("speakers_resolved") or []
+    # 头像缓存查找器（按名字或 wxid）
+    av_memo: dict[str, str] = {}
+
+    def avatar_of(name: str, explicit_meta: dict | None = None) -> str:
+        key_name = (name or "").strip()
+        if key_name in av_memo:
+            return av_memo[key_name]
+        meta = explicit_meta or name_to_meta.get(key_name) or {}
+        if not meta and key_name:
+            # 轻度前缀兜底（防止模型省略空格后缀）
+            for k, v in name_to_meta.items():
+                if k.startswith(key_name) or key_name.startswith(k):
+                    meta = v
+                    break
+        uri = _avatar_data_uri(
+            [meta.get("bigHeadImgUrl") or "", meta.get("smallHeadImgUrl") or ""],
+            f"u_{meta.get('wxid') or key_name}", key_name or "?", cache_dir,
+        )
+        av_memo[key_name] = uri
+        return uri
+
     opps = rpt.get("opportunities") or []
     total_pages = 2 if opps else 1
 
-    # ---- Page 1: 发言榜 & 群友画像 ----
-    lead1 = (rpt.get("summary") or "").strip() or (
-        f"从今日 {total} 条群聊消息里统计 Top {len(resolved)} 活跃群友，记录发言数、角色标签与核心贡献。"
-    )
-    items_html = []
-    for sp in resolved:
-        idx = sp["rank"]
-        av_uri = _avatar_data_uri(
-            [sp.get("bigHeadImgUrl") or "", sp.get("smallHeadImgUrl") or ""],
-            f"u_{sp.get('wxid') or idx}", sp["name"], cache_dir,
-        )
-        bg, fg = PILLS[(idx - 1) % len(PILLS)]
-        rank_cls = "rank-top" if idx <= 3 else "rank-norm"
-        li_html = "".join(f"<li>{html.escape(h)}</li>" for h in (sp.get("highlights") or []))
-        items_html.append(f"""
-          <div class="speaker-item">
-            <div class="avatar-wrap">
-              <img class="avatar-img" src="{av_uri}" alt="{html.escape(sp['name'])}" />
-              <span class="rank-dot {rank_cls}">{idx}</span>
-            </div>
-            <div class="speaker-body">
-              <div class="speaker-head">
-                <div class="speaker-id">
-                  <span class="speaker-name">{html.escape(sp['name'])}</span>
-                  <span class="role-pill" style="background:{bg};color:{fg};">{html.escape(sp['role'])}</span>
-                </div>
-                <div class="count-badge">{sp['count']} 条<span class="count-pct">{sp['pct']:.1f}%</span></div>
-              </div>
-              <ul class="bullet-list">{li_html}</ul>
-            </div>
+    # ---- Page 1: 今日群聊精华 ----
+    sections_html = []
+
+    # 1. 今日概览
+    if rpt.get("summary"):
+        sections_html.append(f"""
+        <div class="sec">
+          <div class="sec-head">
+            <div class="sec-title"><span class="sec-bar"></span><span>今日概览</span></div>
+            <div class="sec-sub">一句话看懂今天聊了啥</div>
           </div>
-        """)
+          <div class="overview-box">{html.escape(rpt['summary'])}</div>
+        </div>""")
+
+    # 2. 热门话题
+    topics = rpt.get("topics") or []
+    if topics:
+        t_cards = []
+        for i, t in enumerate(topics, 1):
+            who = t.get("contributors") or []
+            avs = "".join(f'<img class="mini-av" src="{avatar_of(w)}" alt="{html.escape(w)}" />' for w in who[:4])
+            who_str = _format_who_names(who)
+            who_block = (
+                f'<div class="topic-who"><div class="mini-avatars">{avs}</div>'
+                f'<span class="who-names">{html.escape(who_str)}</span></div>'
+            ) if who else ""
+            t_cards.append(f"""
+              <div class="topic-card">
+                <div class="topic-top">
+                  <div class="topic-left">
+                    <span class="topic-num">{i:02d}</span>
+                    <span class="topic-name">{html.escape(t.get('topic') or '')}</span>
+                  </div>
+                  {who_block}
+                </div>
+                <div class="topic-detail">{html.escape(t.get('detail') or '')}</div>
+              </div>""")
+        sections_html.append(f"""
+        <div class="sec">
+          <div class="sec-head">
+            <div class="sec-title"><span class="sec-bar"></span><span>热门话题</span></div>
+            <div class="sec-sub">Top {len(topics)} 核心讨论</div>
+          </div>
+          <div class="topic-list">{"".join(t_cards)}</div>
+        </div>""")
+
+    # 3. 活跃榜 Top 8
+    active = (rpt.get("active_members") or st.get("members") or [])[:8]
+    if active:
+        vmax = max(int(active[0].get("count") or 1), 1)
+        denom = max(total, 1)
+        rows = []
+        for idx, m in enumerate(active, 1):
+            cnt = int(m.get("count") or 0)
+            w_pct = max(6, round(cnt * 100.0 / vmax, 1))
+            share = cnt * 100.0 / denom
+            rcls = f"r{idx}" if idx <= 3 else ""
+            fcls = f"f{idx}" if idx <= 3 else ""
+            rows.append(f"""
+              <div class="bar-row">
+                <div class="rank-num {rcls}">{idx}</div>
+                <img class="row-av" src="{avatar_of(m['name'], m)}" alt="{html.escape(m['name'])}" />
+                <div class="row-name">{html.escape(m['name'])}</div>
+                <div class="track"><div class="fill {fcls}" style="width:{w_pct}%"></div></div>
+                <div class="row-val">{cnt} 条<span class="row-pct">{share:.0f}%</span></div>
+              </div>""")
+        sections_html.append(f"""
+        <div class="sec">
+          <div class="sec-head">
+            <div class="sec-title"><span class="sec-bar"></span><span>活跃榜</span></div>
+            <div class="sec-sub">按发言条数统计 · Top {len(active)}</div>
+          </div>
+          <div class="board-card">{"".join(rows)}</div>
+        </div>""")
+
+    # 4. 时段分布 4 栏卡
+    if slots_map:
+        smax = max(int(slots_map.get(k, 0)) for k, _ in SLOT_RANGES)
+        s_cards = []
+        for sname, srange in SLOT_RANGES:
+            cnt = int(slots_map.get(sname, 0))
+            is_peak = smax > 0 and cnt == smax
+            cls = "peak" if is_peak else ("zero" if cnt == 0 else "")
+            bw = round(cnt * 100.0 / smax, 1) if smax and cnt else 0
+            badge = '<span class="peak-tag">峰值</span>' if is_peak else ""
+            unit = "条" if cnt > 0 else "暂无"
+            s_cards.append(f"""
+              <div class="slot-card {cls}">
+                <div class="slot-head"><span class="slot-name">{sname}</span>{badge}</div>
+                <div class="slot-range">{srange}</div>
+                <div class="slot-num">{cnt}<span class="slot-unit">{unit}</span></div>
+                <div class="slot-bar"><div class="slot-fill" style="width:{bw}%"></div></div>
+              </div>""")
+        sections_html.append(f"""
+        <div class="sec">
+          <div class="sec-head">
+            <div class="sec-title"><span class="sec-bar"></span><span>时段分布</span></div>
+            <div class="sec-sub">全天 24 小时热度走势</div>
+          </div>
+          <div class="slot-grid">{"".join(s_cards)}</div>
+        </div>""")
+
+    # 5. 群友称号
+    titles = rpt.get("titles") or []
+    if titles:
+        t_rows = []
+        for idx, t in enumerate(titles):
+            bg, fg, def_emoji = HONOR_PILLS[idx % len(HONOR_PILLS)]
+            em = (t.get("emoji") or def_emoji).strip()
+            badge_txt = f"{em} {t.get('title') or ''}".strip()
+            uname = t.get("name") or ""
+            t_rows.append(f"""
+              <div class="title-row">
+                <img class="title-av" src="{avatar_of(uname)}" alt="{html.escape(uname)}" />
+                <div class="title-body">
+                  <div class="title-top">
+                    <span class="title-user">{html.escape(uname)}</span>
+                    <span class="honor-pill" style="background:{bg};color:{fg};">{html.escape(badge_txt)}</span>
+                  </div>
+                  <div class="title-reason">{html.escape(t.get('reason') or '')}</div>
+                </div>
+              </div>""")
+        sections_html.append(f"""
+        <div class="sec">
+          <div class="sec-head">
+            <div class="sec-title"><span class="sec-bar"></span><span>群友称号</span></div>
+            <div class="sec-sub">今日 {len(titles)} 位高光人物</div>
+          </div>
+          <div class="title-list">{"".join(t_rows)}</div>
+        </div>""")
+
+    # 6. 今日金句
+    quotes = rpt.get("quotes") or []
+    if quotes:
+        q_cards = []
+        for q in quotes:
+            sender = q.get("sender") or ""
+            note = q.get("reason") or ""
+            note_html = f'<span class="quote-sep">·</span><span class="quote-note">{html.escape(note)}</span>' if note else ""
+            q_cards.append(f"""
+              <div class="quote-card">
+                <span class="quote-mark">“</span>
+                <div class="quote-text">{html.escape(q.get('content') or '')}</div>
+                <div class="quote-meta">
+                  <img class="quote-av" src="{avatar_of(sender)}" alt="{html.escape(sender)}" />
+                  <span class="quote-author">{html.escape(sender)}</span>
+                  {note_html}
+                </div>
+              </div>""")
+        sections_html.append(f"""
+        <div class="sec">
+          <div class="sec-head">
+            <div class="sec-title"><span class="sec-bar"></span><span>今日金句</span></div>
+            <div class="sec-sub">群聊名场面摘录</div>
+          </div>
+          <div class="quote-list">{"".join(q_cards)}</div>
+        </div>""")
 
     peak_val = f"{int(peak_h):02d}:00" if peak_h is not None else "-"
-    peak_unit = f"{peak_cnt} 条" if peak_h is not None else ""
+    peak_unit = _peak_slot_label(slots_map)
     page1_html = f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><style>{BASE_CSS}</style></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>{CSS}</style></head>
 <body>
   <div class="page">
-    {header_html}
+    {_build_header(rpt, bot_uri, "每日群聊综合日报")}
     <div class="hero">
-      <div class="meta-line">DAILY REPORT · {html.escape(day)}</div>
-      <div class="hero-title">发言榜 &amp; 群友画像</div>
-      <div class="hero-lead">{html.escape(lead1)}</div>
-      <div class="stats-strip">
-        <div class="stat-box">
-          <div class="stat-label">今日总消息</div>
-          <div class="stat-val">{total}<span class="stat-unit">条</span></div>
+      <div class="meta-line">DAILY DIGEST · FULL RECAP</div>
+      <div class="hero-title">今日群聊精华</div>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">总消息数</div>
+          <div class="kpi-val">{total}<span class="kpi-unit">条</span></div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">活跃发言人数</div>
-          <div class="stat-val">{speakers_cnt}<span class="stat-unit">人</span></div>
+        <div class="kpi-card">
+          <div class="kpi-label">参与发言</div>
+          <div class="kpi-val">{speakers_cnt}<span class="kpi-unit">人</span></div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">最热闹时段</div>
-          <div class="stat-val">{peak_val}<span class="stat-unit">{html.escape(peak_unit)}</span></div>
+        <div class="kpi-card accent">
+          <div class="kpi-label">最热闹时段</div>
+          <div class="kpi-val">{peak_val}<span class="kpi-unit">{html.escape(peak_unit)}</span></div>
         </div>
       </div>
     </div>
-    <div class="speaker-list">{"".join(items_html)}</div>
+    {"".join(sections_html)}
     <div class="footer">
-      <div class="footer-left"><span class="icon-i">i</span><span>{html.escape(short_label)}群聊精华 · {html.escape(bot_name)}</span></div>
+      <div class="footer-left"><span class="icon-dot">i</span><span>{html.escape(short_label)}每日综合日报 · {html.escape(bot_name)}</span></div>
       <div class="footer-right">01 / {total_pages:02d}</div>
     </div>
   </div>
 </body></html>"""
 
-    pages = [("01-speakers", page1_html)]
+    pages = [("01-digest", page1_html)]
 
     # ---- Page 2: 可执行商机 ----
     if opps:
@@ -558,13 +965,12 @@ def build_html_pages(rpt: dict, cache_dir: Path) -> list[tuple[str, str]]:
               <div class="opp-card">
                 <div class="opp-title"><span class="opp-emoji">{html.escape(opp.get('emoji') or '💡')}</span><span>{html.escape(opp.get('title') or '')}</span></div>
                 <div class="opp-desc">{html.escape(opp.get('desc') or '')}</div>
-              </div>
-            """)
+              </div>""")
         page2_html = f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><style>{BASE_CSS}</style></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>{CSS}</style></head>
 <body>
   <div class="page">
-    {header_html}
+    {_build_header(rpt, bot_uri, "每日群聊商机精选")}
     <div class="hero">
       <div class="meta-line">DAILY REPORT · {html.escape(day)}</div>
       <div class="hero-title">可执行商机</div>
@@ -586,7 +992,6 @@ def build_html_pages(rpt: dict, cache_dir: Path) -> list[tuple[str, str]]:
 
 
 def _launch_browser(p):
-    """优先用 Playwright 自带 Chromium；Windows 本地开发未装时回退系统 Edge。"""
     exe = os.environ.get("REPORT_BROWSER_PATH")
     if exe and Path(exe).exists():
         return p.chromium.launch(executable_path=exe, headless=True)
@@ -606,7 +1011,7 @@ def _launch_browser(p):
 
 
 def render_pages(rpt: dict, out_dir: str | Path, prefix: str = "report") -> list[Path]:
-    """渲染双页 PNG，返回生成路径列表 [01-speakers.png, 02-opportunities.png]。"""
+    """渲染双页 PNG，返回生成路径列表 [01-digest.png, 02-opportunities.png]。"""
     from playwright.sync_api import sync_playwright
 
     out_dir = Path(out_dir)
