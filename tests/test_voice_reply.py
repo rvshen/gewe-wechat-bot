@@ -3,7 +3,7 @@ import os, sys, random
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("DOUBAO_TTS_API_KEY", "x")          # 仅测试进程：让 tts_doubao.available() 为真（不会真调）
-from features.voice_reply import VoicePolicy, speakable, ASK
+from features.voice_reply import VoicePolicy, speakable, ASK, is_sing_request, _strip_fish_cues
 from features.settings import FeatureSettings
 from tests.helpers import Bot, ROOM, all_on
 import tts_doubao
@@ -112,4 +112,30 @@ assert FeatureSettings(None).enabled("x@chatroom", "voice_reply") is False
 b = Bot(); b.r.chat.voice.prob = 1.0
 assert b.r.chat.voice.plan(ROOM, "用语音说") is None
 print("默认关 / 无发送器不语音 ✅")
+
+# ---- 清唱功能：触发正反例、语音稿保留 ~/♪ 与自动前置 [singing]、端到端发送/失败回退无技术标签、降级剥离 ----
+for t in ("唱首歌听听", "唱一首", "清唱两句", "哼两句", "来首歌", "给我唱生日快乐歌", "唱《小星星》", "能唱首歌吗"):
+    assert is_sing_request(t), f"应触发清唱: {t}"
+for t in ("猜歌", "别唱了", "不要唱歌", "这首歌谁唱的", "原唱是谁", "演唱会门票", "这首歌不错"):
+    assert not is_sing_request(t), f"不应触发清唱: {t}"
+assert speakable("祝你生日快乐～\n啦啦啦♪😄[捂脸]", sing=True) == "[singing] 祝你生日快乐~ 啦啦啦♪"
+assert speakable("[singing] 小星星~ 一闪一闪♪", sing=True) == "[singing] 小星星~ 一闪一闪♪"
+assert _strip_fish_cues("[singing] 祝你生日快乐~ ♪") == "祝你生日快乐"
+
+p = pol(prob=0)
+assert p.plan("g", "唱首歌听听") == "sing"
+assert p.accept("g", "祝你生日快乐~ 啦啦啦♪", "sing") == "[singing] 祝你生日快乐~ 啦啦啦♪"
+assert p.plan("g", "再唱一首") is None                               # 同样受 60 秒冷却保护
+p.clock.t += 61
+assert p.plan("g", "再唱一首") == "sing"
+
+r, calls, sent = bot(True, reply="祝你生日快乐～\n祝你开心快乐♪")
+r.dispatch(normalize(raw("wxid_a", "@小助手\u2005唱首歌听听", [BOT])))
+assert calls == [("voice", ROOM, "[singing] 祝你生日快乐~ 祝你开心快乐♪")] and sent == [], (calls, sent)
+assert "清唱两句" in r.chat.llm.systems[-1]
+
+r, calls, sent = bot(False, reply="祝你生日快乐～\n祝你开心快乐♪")
+r.dispatch(normalize(raw("wxid_a", "@小助手\u2005唱首歌听听", [BOT])))
+assert len(calls) == 1 and sent and all("[singing]" not in x[1] for x in sent), (calls, sent)
+print("清唱触发 / 语音稿 / 端到端 / 失败回退无标签 ✅")
 print("test_voice_reply 全部通过")

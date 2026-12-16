@@ -122,8 +122,11 @@ class ImageGen:
         self.counter = counter
         self.out_dir = Path(out_dir) if out_dir else Path("data/images")
         if gen_fn is None:
-            import minimax_media
-            gen_fn, configured = minimax_media.generate_image, configured or minimax_media.configured
+            import agnes_media, minimax_media
+            if agnes_media.configured():
+                gen_fn, configured = agnes_media.generate_image, configured or agnes_media.configured
+            else:
+                gen_fn, configured = minimax_media.generate_image, configured or minimax_media.configured
         self.gen_fn = gen_fn
         self.configured = configured or (lambda: True)
         self.members_of = members_of or (lambda room: [])

@@ -304,7 +304,7 @@ def build_router(fetch_list=None, fetch_info=None, sender=None, send_enabled: bo
     router.welcome_voice = member_feat.welcome_voice
     # ---- 第一批：统一工具层 + 联网搜索 + 生图 ----
     from features.daily_quota import DailyCounter
-    import minimax_media
+    import agnes_media, minimax_media
     from features.toolbox import Toolbox
     from features.web_search import SearchTools
     from features.image_gen import ImageGen, ImageGenFeature, ImageTools
@@ -314,9 +314,10 @@ def build_router(fetch_list=None, fetch_info=None, sender=None, send_enabled: bo
     search_tools = SearchTools(lambda s: settings.enabled(s, "web_search"), _ok, _blk, counter,
                                search_fn=search_fn,
                                configured=(lambda: True) if search_fn else (lambda: real_gewe and minimax_media.configured()))
+    _img_cfg = (lambda: True) if image_fn else (lambda: real_gewe and (agnes_media.configured() or minimax_media.configured()))
     router.imagegen = ImageGen(lambda s: settings.enabled(s, "image_gen"), _ok, _blk, router.deliver, counter,
                                out_dir=base / "images", gen_fn=image_fn,
-                               configured=(lambda: True) if image_fn else (lambda: real_gewe and minimax_media.configured()),
+                               configured=_img_cfg,
                                members_of=lambda room: list(cache._load(room).values()), async_mode=image_async)
     from features.image_gen import ImageEditFeature, make_person_judge, make_describe
     router.imagegen.person_judge = make_person_judge(llm_for)     # 真人与否拿不准时小模型判（10-23 猪猪侠误判）
@@ -358,6 +359,8 @@ def build_router(fetch_list=None, fetch_info=None, sender=None, send_enabled: bo
                                        tools=toolbox, articles=router.articles, news_recall=_recall)
     router.features.insert(next(i for i, f in enumerate(router.features) if type(f).__name__ == "PersonaAdminFeature") + 1,
                            ForgetMeFeature(router.memory))          # 「@小助手 忘掉我」：在游戏/陪聊之前
+    from features.guard import GuardFeature
+    router.register(GuardFeature(bot_names=("小助手", "邵老师")))
     router.register(router.chat)
     amap_feat.prefix_ok = lambda sess: sess not in router.room_policy      # 大群只认 @ / 引用，不认前缀
     amap_feat.on_reply = router.chat.remember_turn                   # 地图规则层的问答也进陪聊上下文

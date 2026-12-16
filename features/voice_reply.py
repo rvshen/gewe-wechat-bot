@@ -31,14 +31,38 @@ ASK = re.compile(
     r"|语音(?:说|讲|回|念|读|聊|发|听|回复)"
     r"|说给我听|念给我听|读给我听|讲给我听|用声音|听听你的声音|听你说话"
 )
+_NO_SING = re.compile(r"(?:别|不要|不用|不许|不准|暂停|停止|讨厌)(?:再)?(?:唱|哼)|(?:谁|哪位|哪个)唱的|原唱|翻唱|演唱会|猜歌")
+SING = re.compile(
+    r"(?:清唱|唱|哼)(?:一?(?:首|段|句|个|下)|两句|几句|歌|给我听|给大[家伙]听|听听|一下|起来|《)"
+    r"|(?:来|整|点|放|献)(?:一?首|个|段)歌"
+    r"|(?:给我|帮我|给大家|来给我)(?:清唱|唱|哼)"
+)
 NOT_AUTO = re.compile(r"https?://|www\.|\d{3,}|[0-9]+[.、)）]|^[-•·*]|【|】|口令|@小助手|\n.*\n.*\n|km|公里|米\b|路线|地铁|公交")
-_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF]")
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u2669\u266B-\u27BF\uFE0F\u200D\u2B00-\u2BFF]")
+_EMOJI_ALL = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF]")
 _SYM = re.compile(r"[#*_`~^|<>\[\]{}\\/=+$%&@]+")
+_SING_SYM = re.compile(r"[#*_`^|<>\[\]{}\\/=+$%&@]+")
+_FISH_TAG_RE = re.compile(r"\[singing\]\s*", re.I)
 
 
-def speakable(text: str) -> str:
-    """语音稿：去 emoji/符号、拼成一句口语（换行→逗号），收尾加句号。"""
-    t = _EMOJI.sub("", text or "")
+def is_sing_request(text: str) -> bool:
+    t = text or ""
+    return bool(SING.search(t)) and not bool(_NO_SING.search(t))
+
+
+def speakable(text: str, sing: bool = False) -> str:
+    """语音稿：普通说话去 emoji/符号并收尾加句号；清唱保留 ~ 与 ♪ 并由代码统一加 [singing] 标签。"""
+    if sing:
+        t = _FISH_TAG_RE.sub("", text or "")
+        t = _EMOJI.sub("", t)
+        t = re.sub(r"\[[^\]]{1,12}\]", "", t)          # 微信表情码或模型误写的括号标签
+        t = t.replace("～", "~")
+        t = _SING_SYM.sub("", t)
+        t = re.sub(r"\s*\n+\s*", " ", t.strip())
+        t = re.sub(r"~{2,}", "~", t)
+        t = re.sub(r"\s{2,}", " ", t).strip("，, ")
+        return f"[singing] {t}" if t else ""
+    t = _EMOJI_ALL.sub("", text or "")
     t = re.sub(r"\[[^\]]{1,6}\]", "", t)              # 微信表情码 [捂脸]
     t = _SYM.sub("", t).replace("～", "，").replace("…", "，")
     t = re.sub(r"\s*\n+\s*", "，", t.strip())
@@ -90,7 +114,7 @@ class VoicePolicy:
 
     # ---- 决策 ----
     def plan(self, sess: str, user_text: str) -> str | None:
-        """回复前：'req'（对方要语音）/'auto'（这次抽中自发语音，最终还要看回复是否够短）/None。"""
+        """回复前：'sing'（清唱）/'req'（对方要语音）/'auto'（这次抽中自发语音，最终还要看回复是否够短）/None。"""
         if not (self.enabled(sess) and self.allowed(sess) and self.tts_ok()):
             return None
         with self._lock:
@@ -98,6 +122,8 @@ class VoicePolicy:
             if st["chars"] >= self.daily_chars:
                 return None
             gap = self.clock() - st["last"].get(sess, 0)
+            if is_sing_request(user_text):
+                return "sing" if gap >= self.req_cooldown else None
             if ASK.search(user_text or ""):
                 return "req" if gap >= self.req_cooldown else None
             if gap < self.cooldown or st["auto"].get(sess, 0) >= self.daily_auto:
@@ -110,8 +136,9 @@ class VoicePolicy:
             return None
         if kind == "auto" and (len(reply_text) > self.max_chars or NOT_AUTO.search(reply_text)):
             return None
-        script = speakable(reply_text)
-        if not script or len(script) > (self.req_max if kind == "req" else self.max_chars + 5):
+        script = speakable(reply_text, sing=(kind == "sing"))
+        limit = self.req_max if kind in ("req", "sing") else self.max_chars + 5
+        if not script or len(script) > limit:
             return None
         with self._lock:
             st = self._today()
@@ -127,6 +154,19 @@ class VoicePolicy:
 
 VOICE_HINT = ("（对方想听你的语音：这条回复会被转成语音发出去。只写要说的话，口语、自然、像在跟朋友说话，"
               "80 字以内，不要 emoji、符号、列表、链接，也别说「我用语音说」这种话。）")
+SING_HINT = (
+    "（对方想听你清唱两句：这条回复会被直接转成清唱语音发出去。"
+    "直接写出 2～4 句简短歌词，总字数控制在 20～45 字（大约唱 8～15 秒），"
+    "句尾或拖音处可适当加波浪号 ~ 或音符 ♪ 让旋律更自然；"
+    "不要加开场白（别写「好呀我给你唱」「来啦」）、不要写方括号标签/emoji/说明文字，只输出要唱出来的歌词本身。"
+    "若对方没指定歌名，挑一首耳熟能详的轻松歌曲唱 2～4 句副歌，或即兴哼两句轻快的。）"
+)
+
+
+def _strip_fish_cues(script: str) -> str:
+    """降级到非 Fish TTS（MiniMax/豆包）前剥离 [singing] 和 ♪，避免被逐字念出。"""
+    t = _FISH_TAG_RE.sub("", script or "").replace("♪", "").replace("~", "，")
+    return re.sub(r"\s{2,}", " ", t).strip("，, ") or (script or "")
 
 
 def synth_pcm(script: str) -> tuple[bytes, str]:
@@ -143,11 +183,12 @@ def synth_pcm(script: str) -> tuple[bytes, str]:
                 logging.getLogger("voice").warning("Fish Audio TTS 失败: %s", str(e)[:160])
     except ImportError:
         pass
+    plain = _strip_fish_cues(script)
     try:
         import minimax_media
         if minimax_media.configured():
             try:
-                return minimax_media.tts_pcm(script), "minimax"
+                return minimax_media.tts_pcm(plain), "minimax"
             except Exception as e:
                 errs.append(f"MiniMax: {str(e)[:100]}")
                 logging.getLogger("voice").warning("MiniMax TTS 失败，改用豆包: %s", str(e)[:160])
@@ -155,7 +196,7 @@ def synth_pcm(script: str) -> tuple[bytes, str]:
         errs.append(f"MiniMax: {str(e)[:100]}")
     import tts_doubao
     try:
-        return tts_doubao.synth_pcm(script), "doubao"
+        return tts_doubao.synth_pcm(plain), "doubao"
     except Exception as e:
         errs.append(f"豆包: {str(e)[:100]}")
         if len(errs) == 1:

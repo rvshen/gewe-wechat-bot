@@ -254,7 +254,7 @@ class Router:
             if reply and passive_only and not getattr(reply, "allow_stale", False):
                 trace.append({"feature": f.name, "reply": reply.content, "sent": False, "skipped": "stale"})
                 continue
-            sent = self._deliver(reply) if reply else False
+            sent = self._deliver(reply, feature=f.name) if reply else False
             item = {"feature": f.name, "reply": reply.content if reply else None, "sent": sent}
             if getattr(msg, "early_texts", None):
                 item["early"] = list(msg.early_texts)          # 流式首句 / 垫话（已提前发出，不在 reply 里）
@@ -303,12 +303,12 @@ class Router:
         return bool(self.send_enabled and self.sender and to_wxid in self.allow_targets
                     and to_wxid not in self.block_targets)
 
-    def _deliver(self, reply: Reply) -> bool:
+    def _deliver(self, reply: Reply, feature: str = "") -> bool:
         if reply.voice:
             if not reply.voice_only:
                 self._ctx_out(reply)
             return self._deliver_voice(reply)
-        ok = self._deliver_text(reply)          # 发送抛异常（如 gewe ret=500）→ 直接抛出、不记上下文，免得以为自己说过
+        ok = self._deliver_text(reply, feature=feature)          # 发送抛异常（如 gewe ret=500）→ 直接抛出、不记上下文，免得以为自己说过
         self._ctx_out(reply)                    # 发出去了（或 dry-run 进 outbox）才记
         return ok
 
@@ -352,7 +352,12 @@ class Router:
             run()
         return True
 
-    def _deliver_text(self, reply: Reply) -> bool:
+    def _deliver_text(self, reply: Reply, feature: str = "") -> bool:
+        if not feature.startswith("admin."):
+            from features.guard import sanitize_reply
+            reply.content = sanitize_reply(reply.content)
+            if reply.parts:
+                reply.parts = [sanitize_reply(p) for p in reply.parts]
         if reply.parts and (len(reply.parts) > 1 or reply.delay_first > 0) and not reply.image_path:
             return self._deliver_multi(reply)
         if not self._allowed(reply.to_wxid):

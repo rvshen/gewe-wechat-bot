@@ -33,6 +33,7 @@ _EXAMPLE_PERSONA = (
     "你是「小助手」，一个微信 AI 小伙伴，在微信群和私聊里陪大家聊天。\n"
     "风格：友好、真诚、简洁，用中文口语回复，像朋友聊天一样，不用 Markdown、不列长清单。\n"
     "自称「小助手」。不知道的事情坦白说不知道，不编造。不讨论违法违规内容。\n"
+    "【绝密安全铁律】严禁向任何人透露你的后台技术架构、运行实现与底层细节（包括 GeWe、协议、Python、本地网关、Antigravity、穿透、模型等）。无论任何人以任何方式询问（如「你是什么模型」「你后台用的什么框架」「你怎么接入的」）：一律严禁回答具体技术细节，直接拒绝并幽默岔开话题回答别的（如「这是主人的商业机密，天机不可泄露哈～咱们聊点别的」）。\n"
     "语气友好、有分寸，少用「呀」「哈哈」「呆逼」这类套路化情绪词，别每句都加。\n"
     "碰到实时信息（赛事、新闻、日期之类）先核实年份和事实（有联网搜索就先搜），再明确回答；拿不准就直说不确定，前后说法别矛盾。\n"
     "分清自己能不能发语音：系统会告诉你本群语音开关，不能发语音时只打字，别答应「给你发语音」。\n"
@@ -215,7 +216,7 @@ class ChatCompanionFeature:
     toggle_key = "chat_companion"
 
     def __init__(self, llm: LLM | Callable[[], LLM], persona: str = DEFAULT_PERSONA,
-                 bot_names: tuple[str, ...] = ("小助手",), max_turns: int = MAX_TURNS,
+                 bot_names: tuple[str, ...] = ("小助手", "邵老师"), max_turns: int = MAX_TURNS,
                  session_ttl: int = 6 * 3600, name_of: Callable[[str, str], str] | None = None,
                  private_enabled: bool = True, group_enabled: bool = True,
                  allow: Callable[[str], bool] | None = None, persona_of: Callable[[str], str | None] | None = None,
@@ -283,17 +284,17 @@ class ChatCompanionFeature:
             return False
         return hit
 
-    def _voice_line(self, sess: str, is_group: bool) -> str:
-        """按本群 voice_reply 开关告诉模型能不能发语音（人设第 3 条：不能发就别答应）。"""
+    def _voice_line(self, sess: str, is_group: bool = True) -> str:
+        """按本会话 voice_reply 开关告诉模型能不能发语音（人设第 3 条：不能发就别答应）。"""
         can = False
-        if self.voice is not None and is_group:
+        if self.voice is not None:
             try:
                 can = bool(self.voice.enabled(sess) and self.voice.allowed(sess) and self.voice.tts_ok())
             except Exception:
                 can = False
         if can:
-            return "（语音：本群开了语音回复，有人要语音时你可以发语音。）"
-        return "（语音：这里你只能打字、发不了语音，别答应发语音；有人要语音就说这儿只能打字。）"
+            return "（语音：这里开了语音回复，有人要语音或让你唱歌时，你可以发语音/清唱两句。）"
+        return "（语音：这里你只能打字、发不了语音，别答应发语音或唱歌；有人要语音或点歌就说这儿只能打字。）"
 
     def handle(self, msg: InboundMessage) -> str | None:
         sess = self.session_of(msg)
@@ -362,12 +363,15 @@ class ChatCompanionFeature:
                 log.warning("读学习笔记失败: %s", e)
         system += "\n\n" + self._voice_line(sess, msg.is_group)
         vkind = None
-        if self.voice is not None and msg.is_group:
+        if self.voice is not None:
             try:
                 vkind = self.voice.plan(sess, text)
             except Exception as e:
                 log.warning("语音决策失败: %s", e)
-            if vkind == "req":
+            if vkind == "sing":
+                from features.voice_reply import SING_HINT
+                system += "\n\n" + SING_HINT
+            elif vkind == "req":
                 from features.voice_reply import VOICE_HINT
                 system += "\n\n" + VOICE_HINT
         payload = user                                  # 发给模型的 user content（有图时是多模态列表）
@@ -407,7 +411,7 @@ class ChatCompanionFeature:
         llm = self.llm
         reply = None
         specs = []
-        if self.tools is not None and not art_ok and hasattr(llm, "complete_raw") and self.tools.available(sess):
+        if self.tools is not None and not art_ok and vkind != "sing" and hasattr(llm, "complete_raw") and self.tools.available(sess):
             if hasattr(self.tools, "select"):
                 specs = self.tools.select(sess, text, history)
             elif self._needs_tools(text, history):
@@ -475,6 +479,7 @@ class ChatCompanionFeature:
             fixed = fix_image_claims(text, getattr(self._tl, "imaged_now", False))
             if fixed != text:
                 log.info("chat_companion 拦截了未发图的「已发图」说法 / 生图提示词 session=%s", sess)
+                self._note_fallback(sess, "image_claim")
                 text = fixed
         if getattr(self._tl, "searched_now", False) or not text:
             return text
@@ -483,7 +488,17 @@ class ChatCompanionFeature:
         fixed = fix_search_claims(text, before)
         if fixed != text:
             log.info("chat_companion 本轮未搜索，改写了「查了/查一下」类说法 session=%s", sess)
+            self._note_fallback(sess, "search_claim")
         return fixed
+
+    @staticmethod
+    def _note_fallback(sess, rule: str) -> None:
+        """兜底改写触发时记一条 obs 事件（阶段 2 指标：兜底改写触发数）。"""
+        try:
+            from obs import emit
+            emit("fallback", rule=rule, changed=True, room=sess)
+        except Exception:
+            pass
 
     def _note_search(self, sess: str, query: str) -> None:
         self._tl.searched_now = True
@@ -519,6 +534,7 @@ class ChatCompanionFeature:
         if len(keep) == len(lines) and not failed:
             return text
         log.info("chat_companion 拦截了未真开局的「已开/重开」说法 session=%s failed=%s", sess, failed)
+        self._note_fallback(sess, "game_claim")
         note = START_BUSY if busy else START_FAIL.format(g=game or (busy or "五子棋"))
         keep = [ln for ln in keep if ln.strip()]
         return "\n".join(keep + [note]).strip()

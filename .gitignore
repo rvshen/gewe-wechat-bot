@@ -21,3 +21,7 @@ bot.env
 !.env.example
 !bot.env.example
 .relay_config.json.bak*
+# 本地备份与临时生成图片
+backups/
+static_images/
+LOCAL-COPY-NOT-PRODUCTION.md
