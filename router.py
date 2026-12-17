@@ -97,15 +97,19 @@ class Router:
         if not self._ctx_ok(reply.to_wxid):
             return
         try:
+            from features.chat_context import PUSH_CHARS
             if reply.voice:
                 self.context.add(reply.to_wxid, "assistant", f"（发了条语音）{reply.voice}")
                 return
             if reply.note:
-                self.context.add(reply.to_wxid, "assistant", reply.note)
+                self.context.add(reply.to_wxid, "assistant", reply.note, limit=PUSH_CHARS)
                 return
-            if reply.image_path and not reply.content:
-                self.context.add(reply.to_wxid, "assistant", "[发了一张图]")
-            from features.chat_context import PUSH_CHARS
+            if reply.image_path:
+                if reply.content:
+                    self.context.add(reply.to_wxid, "assistant", f"[我发了一张图片]\n{reply.content}", limit=PUSH_CHARS)
+                else:
+                    self.context.add(reply.to_wxid, "assistant", "[我发了一张图片]")
+                return
             for p in (reply.parts or [reply.content]):
                 self.context.add(reply.to_wxid, "assistant", p, limit=PUSH_CHARS)   # 快讯/日报整条记下，小助手才知道自己发过什么
         except Exception:

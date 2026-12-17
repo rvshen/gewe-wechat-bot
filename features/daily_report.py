@@ -248,6 +248,12 @@ def page1_text(rpt: dict) -> str:
          f"消息 {st['total']} 条 · {st['speakers']} 人发言"]
     if rpt.get("summary"):
         L.append(rpt["summary"])
+    topics = rpt.get("topics") or []
+    if topics:
+        L.append("热门话题：" + "；".join(t.get("topic", "") for t in topics[:5] if t.get("topic")))
+    members = rpt.get("active_members") or st.get("members") or []
+    if members:
+        L.append("活跃榜：" + "、".join(f"{m['name']}({m['count']}条)" for m in members[:5]))
     return "\n".join(L)
 
 

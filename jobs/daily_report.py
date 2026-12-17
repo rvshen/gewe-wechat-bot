@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import build_router                     # noqa: E402
+from app import DATA_DIR, build_router         # noqa: E402
 from features.daily_report import day_of         # noqa: E402
 
 
@@ -36,7 +36,7 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
     send = os.environ.get("BOT_SEND_ENABLED") == "1" and not a.dry_run
-    router = build_router(send_enabled=send)
+    router = build_router(send_enabled=send, context_path=(DATA_DIR / "chat_context.json") if send else None)
     day = a.date or day_of(-1 if a.yesterday else 0)
     rooms = a.room or sorted(r for r in router.allow_targets
                              if r.endswith("@chatroom") and router.settings.enabled(r, "daily_report"))

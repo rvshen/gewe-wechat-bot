@@ -62,13 +62,22 @@ def silk_to_wav(silk: bytes, rate: int = 16000) -> bytes:
     return w.getvalue()
 
 
-def to_data_url(img: bytes, max_side: int = 1024) -> str:
+def to_data_url(img: bytes, max_side: int = 1024, max_long: int = 2400) -> str:
     from PIL import Image
     im = Image.open(io.BytesIO(img))
     im = im.convert("RGB")
-    im.thumbnail((max_side, max_side))
+    w, h = im.size
+    if min(w, h) > 0 and max(w, h) / min(w, h) >= 1.8:
+        # 长图（日报长图 / 手机长截图）：若按 (1024,1024) 缩会把宽度压到 ~200px 导致文字全糊
+        scale = min(1.0, max_side / min(w, h), max_long / max(w, h))
+        if scale < 1.0:
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+        quality = 86
+    else:
+        im.thumbnail((max_side, max_side))
+        quality = 82
     b = io.BytesIO()
-    im.save(b, "JPEG", quality=82)
+    im.save(b, "JPEG", quality=quality)
     return "data:image/jpeg;base64," + base64.b64encode(b.getvalue()).decode()
 
 

@@ -65,8 +65,13 @@ def describe(enabled, sess: str, play_features=(), running=None) -> str:
         lines.append("长期记忆：你会记住群友的少量稳定信息（称呼、偏好、常聊话题），系统会附给你；谁说「@小助手 忘掉我」就清掉他的。")
     if enabled(sess, "ai_news"):
         lines.append("AI 快讯：本群白天（大约 8 点到 23 点）每个整点自动推一期 AI 快讯（定时推送，不能临时点播）。")
+    if enabled(sess, "daily_report"):
+        lines.append("AI 日报：本群每天上午 10 点会自动把前一天的群聊做成双页日报长图发到群里（01/02 今日群聊精华 + 02/02 可执行商机），"
+                     "群友也可随时「@小助手 日报 / 昨日总结」手动生成；统计口径只统计群友发言，不把小助手自己的发言计入活跃榜。")
+    if enabled(sess, "speech_stats"):
+        lines.append("发言统计：群里可发「今日发言 / 昨日日报」查看群友发言统计（只统计群友，不含小助手自己）。")
     if enabled(sess, "vision"):
-        lines.append("看图：对你说话时附的图（@你并引用图片、或刚发图后 @你问）你能看懂；系统会把图一起给你，没给就说没看到。")
+        lines.append("看图：对你说话时附的图（@你并引用任意图片、直接引用你刚发的图、或刚发图后 @你问）你能看懂；系统会把图一起给你，没给就说没看到。")
     if enabled(sess, "asr"):
         lines.append("听语音：对你说的语音（跟你聊着时发的语音）会自动转成文字给你。")
     if enabled(sess, "voice_reply"):

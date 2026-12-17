@@ -169,7 +169,9 @@ def main():
         from simulate import fake_list, fake_info
         router = build_router(fetch_list=fake_list, fetch_info=fake_info, send_enabled=False)
     else:
-        router = build_router(send_enabled=os.environ.get("BOT_SEND_ENABLED") == "1")
+        router = build_router(send_enabled=os.environ.get("BOT_SEND_ENABLED") == "1",
+                              report_async=True,
+                              context_path=DATA_DIR / "chat_context.json")
     queues = SessionQueues()                   # 每会话一条队列：同群保序、不同群并行
     app.run(host=os.environ.get("HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8787")))
 
